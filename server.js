@@ -1,186 +1,202 @@
-import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import cookieParser from 'cookie-parser';
-import dotenv from 'dotenv';
 import express from 'express';
-import { TwitterApi } from 'twitter-api-v2';
-
-dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-
-const {
-  PORT = 3000,
-  TWITTER_CLIENT_ID,
-  TWITTER_CLIENT_SECRET,
-  TWITTER_CALLBACK_URL = 'http://localhost:3000/auth/twitter/callback',
-} = process.env;
+const PORT = process.env.PORT || 3000;
+const DATA_DIR = path.join(__dirname, 'data');
+const DATA_FILE = path.join(DATA_DIR, 'trades.json');
 
 const app = express();
-app.use(express.json());
-app.use(cookieParser());
+app.use(express.json({ limit: '25mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
-const sessions = new Map();
-
-const callbackURL = new URL(TWITTER_CALLBACK_URL);
-const callbackPath = callbackURL.pathname;
-
-const getAnonymousClient = () =>
-  new TwitterApi({
-    clientId: TWITTER_CLIENT_ID,
-    clientSecret: TWITTER_CLIENT_SECRET,
-  });
-
-function requireSession(req, res, next) {
-  const sid = req.cookies.sid;
-  if (!sid || !sessions.has(sid)) {
-    return res.status(401).json({ error: 'Not authenticated' });
+async function ensureStore() {
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  try {
+    await fs.access(DATA_FILE);
+  } catch {
+    await fs.writeFile(DATA_FILE, JSON.stringify({ trades: [], imports: [] }, null, 2));
   }
-
-  req.session = sessions.get(sid);
-  req.sid = sid;
-  return next();
 }
 
-function getUserClient(session) {
-  return new TwitterApi(session.accessToken);
+async function readStore() {
+  await ensureStore();
+  const raw = await fs.readFile(DATA_FILE, 'utf8');
+  return JSON.parse(raw);
 }
 
-app.get('/auth/twitter', (req, res) => {
-  if (!TWITTER_CLIENT_ID || !TWITTER_CLIENT_SECRET) {
-    return res.status(500).send('Twitter OAuth credentials are missing. Configure .env first.');
+async function writeStore(store) {
+  await ensureStore();
+  await fs.writeFile(DATA_FILE, JSON.stringify(store, null, 2));
+}
+
+function parseNumber(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+  if (value === null || value === undefined) return 0;
+  const cleaned = String(value).replace(/[$,%(),]/g, (match) => (match === '(' ? '-' : '')).replace(/,/g, '').trim();
+  const parsed = Number.parseFloat(cleaned);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function normalizeDate(value) {
+  if (!value) return null;
+  if (typeof value === 'number') {
+    const excelEpoch = Date.UTC(1899, 11, 30);
+    const date = new Date(excelEpoch + value * 86400000);
+    return Number.isNaN(date.getTime()) ? null : date.toISOString().slice(0, 10);
   }
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString().slice(0, 10);
+}
 
-  const anonClient = getAnonymousClient();
-  const state = crypto.randomBytes(16).toString('hex');
-  const codeVerifier = crypto.randomBytes(32).toString('hex');
-
-  const { url, codeChallenge } = anonClient.generateOAuth2AuthLink(TWITTER_CALLBACK_URL, {
-    scope: ['tweet.read', 'users.read', 'follows.read', 'offline.access'],
-    state,
-    code_challenge_method: 's256',
-    code_challenge: codeVerifier,
-  });
-
-  sessions.set(state, { codeVerifier, isLoginState: true, createdAt: Date.now() });
-  return res.redirect(url);
-});
-
-app.get(callbackPath, async (req, res) => {
-  const { state, code } = req.query;
-  if (!state || !code || typeof state !== 'string' || typeof code !== 'string') {
-    return res.status(400).send('Invalid OAuth callback query params.');
+function pickValue(row, aliases) {
+  const normalized = Object.fromEntries(
+    Object.entries(row).map(([key, value]) => [key.toLowerCase().replace(/[^a-z0-9]/g, ''), value]),
+  );
+  for (const alias of aliases) {
+    const key = alias.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (Object.prototype.hasOwnProperty.call(normalized, key)) return normalized[key];
   }
+  return undefined;
+}
 
-  const stateRecord = sessions.get(state);
-  if (!stateRecord?.isLoginState) {
-    return res.status(400).send('OAuth state is invalid or expired.');
-  }
+function normalizeTrade(row, importId, index) {
+  const symbol = pickValue(row, ['symbol', 'ticker', 'instrument', 'underlying', 'product']) || 'Unknown';
+  const side = pickValue(row, ['side', 'action', 'buy/sell', 'transaction type']) || '';
+  const quantity = parseNumber(pickValue(row, ['quantity', 'qty', 'shares', 'contracts', 'size']));
+  const price = parseNumber(pickValue(row, ['price', 'avg price', 'average price', 'fill price', 'execution price']));
+  const fees = parseNumber(pickValue(row, ['fees', 'commission', 'commissions', 'charges']));
+  const realized = parseNumber(
+    pickValue(row, ['p/l', 'pl', 'pnl', 'profit/loss', 'realized p/l', 'realized pnl', 'net pnl', 'net p/l']),
+  );
+  const openedAt = normalizeDate(pickValue(row, ['open date', 'entry date', 'trade date', 'date', 'time', 'timestamp']));
+  const closedAt = normalizeDate(pickValue(row, ['close date', 'exit date', 'expiration date'])) || openedAt;
 
-  try {
-    const anonClient = getAnonymousClient();
-    const { client: loggedClient, accessToken, refreshToken, expiresIn } =
-      await anonClient.loginWithOAuth2({
-        code,
-        codeVerifier: stateRecord.codeVerifier,
-        redirectUri: TWITTER_CALLBACK_URL,
-      });
+  if (!closedAt && !openedAt) return null;
 
-    const me = await loggedClient.v2.me();
+  return {
+    id: `${importId}-${index}`,
+    importId,
+    symbol: String(symbol).trim(),
+    side: String(side).trim(),
+    quantity,
+    price,
+    fees,
+    pl: realized - fees,
+    tradeDate: closedAt || openedAt,
+    openedAt,
+    closedAt,
+    source: row,
+  };
+}
 
-    const sid = crypto.randomBytes(24).toString('hex');
-    sessions.set(sid, {
-      accessToken,
-      refreshToken,
-      expiresAt: Date.now() + expiresIn * 1000,
-      me: me.data,
-    });
-
-    sessions.delete(state);
-
-    res.cookie('sid', sid, {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: false,
-      maxAge: 1000 * 60 * 60 * 24,
-    });
-
-    return res.redirect('/');
-  } catch (error) {
-    console.error(error);
-    return res.status(500).send('Twitter login failed.');
-  }
-});
-
-app.post('/api/logout', requireSession, (req, res) => {
-  sessions.delete(req.sid);
-  res.clearCookie('sid');
-  return res.json({ ok: true });
-});
-
-app.get('/api/me', requireSession, (req, res) => {
-  return res.json({ user: req.session.me });
-});
-
-app.get('/api/following', requireSession, async (req, res) => {
-  try {
-    const client = getUserClient(req.session);
-    const following = await client.v2.following(req.session.me.id, {
-      asPaginator: true,
-      'user.fields': ['username', 'profile_image_url', 'name'],
-      max_results: 100,
-    });
-
-    const users = [];
-    for await (const user of following) {
-      users.push(user);
-      if (users.length >= 100) break;
+function groupByPeriod(trades, period) {
+  const groups = new Map();
+  for (const trade of trades) {
+    const date = new Date(`${trade.tradeDate}T00:00:00Z`);
+    let key = trade.tradeDate;
+    if (period === 'week') {
+      const day = date.getUTCDay() || 7;
+      date.setUTCDate(date.getUTCDate() - day + 1);
+      key = date.toISOString().slice(0, 10);
     }
-
-    return res.json({ users });
-  } catch (error) {
-    console.error(error);
-    return res.status(500).json({ error: 'Unable to load following list.' });
+    if (period === 'month') key = trade.tradeDate.slice(0, 7);
+    const entry = groups.get(key) || { period: key, pl: 0, trades: 0 };
+    entry.pl += trade.pl;
+    entry.trades += 1;
+    groups.set(key, entry);
   }
+  return [...groups.values()].sort((a, b) => a.period.localeCompare(b.period));
+}
+
+function calculateMetrics(trades) {
+  const sorted = [...trades].sort((a, b) => a.tradeDate.localeCompare(b.tradeDate));
+  const wins = sorted.filter((trade) => trade.pl > 0);
+  const losses = sorted.filter((trade) => trade.pl < 0);
+  const totalPl = sorted.reduce((sum, trade) => sum + trade.pl, 0);
+  const grossProfit = wins.reduce((sum, trade) => sum + trade.pl, 0);
+  const grossLoss = losses.reduce((sum, trade) => sum + trade.pl, 0);
+  const daily = groupByPeriod(sorted, 'day');
+  const winningDays = daily.filter((day) => day.pl > 0).length;
+  const losingDays = daily.filter((day) => day.pl < 0).length;
+
+  let equity = 0;
+  let peak = 0;
+  let maxDrawdown = 0;
+  for (const trade of sorted) {
+    equity += trade.pl;
+    peak = Math.max(peak, equity);
+    maxDrawdown = Math.min(maxDrawdown, equity - peak);
+  }
+
+  return {
+    totals: {
+      trades: sorted.length,
+      totalPl,
+      averagePl: sorted.length ? totalPl / sorted.length : 0,
+      winRate: sorted.length ? wins.length / sorted.length : 0,
+      profitFactor: Math.abs(grossLoss) > 0 ? grossProfit / Math.abs(grossLoss) : null,
+      bestTrade: sorted.length ? Math.max(...sorted.map((trade) => trade.pl)) : 0,
+      worstTrade: sorted.length ? Math.min(...sorted.map((trade) => trade.pl)) : 0,
+      winningDays,
+      losingDays,
+      maxDrawdown,
+    },
+    daily,
+    weekly: groupByPeriod(sorted, 'week'),
+    monthly: groupByPeriod(sorted, 'month'),
+    bySymbol: [...sorted.reduce((map, trade) => {
+      const entry = map.get(trade.symbol) || { symbol: trade.symbol, pl: 0, trades: 0 };
+      entry.pl += trade.pl;
+      entry.trades += 1;
+      map.set(trade.symbol, entry);
+      return map;
+    }, new Map()).values()].sort((a, b) => Math.abs(b.pl) - Math.abs(a.pl)),
+  };
+}
+
+app.get('/api/health', (req, res) => {
+  return res.json({ ok: true, app: 'trade-metrics-dashboard' });
 });
 
-app.post('/api/tweets', requireSession, async (req, res) => {
-  const { userIds } = req.body;
-
-  if (!Array.isArray(userIds) || userIds.length === 0) {
-    return res.status(400).json({ error: 'userIds must be a non-empty array.' });
-  }
-
-  const uniqueUserIds = [...new Set(userIds)].slice(0, 8);
-
-  try {
-    const client = getUserClient(req.session);
-
-    const timelinePromises = uniqueUserIds.map(async (userId) => {
-      const tweets = await client.v2.userTimeline(userId, {
-        max_results: 10,
-        'tweet.fields': ['created_at', 'text', 'author_id'],
-        exclude: ['replies'],
-      });
-
-      return {
-        userId,
-        tweets: tweets.data?.data ?? [],
-      };
-    });
-
-    const timelines = await Promise.all(timelinePromises);
-    return res.json({ timelines, fetchedAt: new Date().toISOString() });
-  } catch (error) {
-    console.error(error);
-    return res.status(500).json({ error: 'Unable to load tweets.' });
-  }
+app.get('/api/trades', async (req, res) => {
+  const store = await readStore();
+  return res.json({ trades: store.trades, imports: store.imports, metrics: calculateMetrics(store.trades) });
 });
 
-app.listen(PORT, () => {
-  console.log(`Tweetboard is running at http://localhost:${PORT}`);
+app.post('/api/imports', async (req, res) => {
+  const { rows, fileName = 'datasheet' } = req.body;
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return res.status(400).json({ error: 'Upload must contain at least one row.' });
+  }
+  const store = await readStore();
+  const importId = `imp_${Date.now()}`;
+  const trades = rows.map((row, index) => normalizeTrade(row, importId, index)).filter(Boolean);
+  store.trades.push(...trades);
+  store.imports.push({ id: importId, fileName, importedAt: new Date().toISOString(), rows: rows.length, trades: trades.length });
+  await writeStore(store);
+  return res.status(201).json({ imported: trades.length, trades: store.trades, imports: store.imports, metrics: calculateMetrics(store.trades) });
+});
+
+app.delete('/api/trades', async (req, res) => {
+  await writeStore({ trades: [], imports: [] });
+  return res.json({ ok: true, trades: [], imports: [], metrics: calculateMetrics([]) });
+});
+
+const server = app.listen(PORT, () => {
+  console.log(`Trade Metrics Dashboard is running at http://localhost:${PORT}`);
+});
+
+server.on('error', (error) => {
+  if (error.code === 'EADDRINUSE') {
+    console.error(`Port ${PORT} is already in use. Start with a different port, for example: PORT=3001 npm start`);
+    process.exit(1);
+  }
+
+  console.error(error);
+  process.exit(1);
 });
