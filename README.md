@@ -1,28 +1,41 @@
-# Tweetboard
+# Trade Metrics Dashboard
 
-A lightweight dashboard that connects to a Twitter/X account, loads the accounts that the logged-in user follows, and displays selected timelines side by side.
+A lightweight local web app for extracting trade rows from broker reports and building an appended performance ledger.
 
 ## Features
-- Login with Twitter OAuth 2.0
-- Load followed accounts and select which ones to watch
-- Show tweets side by side with original text
-- Manual refresh + automatic refresh every hour
+
+- Upload CSV, TSV, or JSON datasheets from a broker export.
+- Append every new upload to the existing `data/trades.json` ledger.
+- Normalize common trade report columns such as symbol, side, quantity, price, fees, trade date, and realized P/L.
+- Recalculate useful metrics after each import:
+  - Daily P/L
+  - Weekly P/L
+  - Monthly P/L
+  - Day win/loss counts
+  - Win rate, average P/L, profit factor, best/worst trade, max drawdown, and symbol performance
 
 ## Setup
-1. Create a Twitter Developer App and enable OAuth 2.0.
-2. Set callback URL to `http://localhost:3000/auth/twitter/callback` (or your deployed URL).
-3. Copy env file:
-   ```bash
-   cp .env.example .env
-   ```
-4. Fill in credentials in `.env`.
-5. Install and run:
-   ```bash
-   npm install
-   npm start
-   ```
-6. Open `http://localhost:3000`.
+
+```bash
+npm install
+npm start
+```
+
+Open `http://localhost:3000`.
+
+## Supported report columns
+
+The importer recognizes common variations including:
+
+- Date: `date`, `trade date`, `time`, `timestamp`, `close date`, `exit date`
+- Symbol: `symbol`, `ticker`, `instrument`, `underlying`, `product`
+- Side: `side`, `action`, `buy/sell`, `transaction type`
+- Quantity: `quantity`, `qty`, `shares`, `contracts`, `size`
+- Price: `price`, `avg price`, `fill price`, `execution price`
+- P/L: `p/l`, `pl`, `pnl`, `profit/loss`, `realized p/l`, `realized pnl`, `net pnl`
+- Fees: `fees`, `commission`, `commissions`, `charges`
 
 ## Notes
-- This app keeps sessions in-memory for simplicity.
-- Production deployment should use persistent session storage and HTTPS.
+
+- Uploaded data is stored locally in `data/trades.json`.
+- Use the **Clear ledger** button to reset all imported trades.

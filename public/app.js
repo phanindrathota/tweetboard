@@ -1,135 +1,158 @@
-const loginBtn = document.getElementById('loginBtn');
-const logoutBtn = document.getElementById('logoutBtn');
-const controls = document.getElementById('controls');
-const followingList = document.getElementById('followingList');
-const loadTweetsBtn = document.getElementById('loadTweetsBtn');
-const refreshBtn = document.getElementById('refreshBtn');
-const board = document.getElementById('board');
-const refreshMeta = document.getElementById('refreshMeta');
-const welcome = document.getElementById('welcome');
+const uploadForm = document.getElementById('uploadForm');
+const datasheet = document.getElementById('datasheet');
+const statusEl = document.getElementById('status');
+const resetBtn = document.getElementById('resetBtn');
+const metricCards = document.getElementById('metricCards');
 
-let followingUsers = [];
-let selectedUserIds = [];
-let refreshTimer = null;
+const tables = {
+  daily: document.getElementById('dailyTable'),
+  weekly: document.getElementById('weeklyTable'),
+  monthly: document.getElementById('monthlyTable'),
+  symbols: document.getElementById('symbolTable'),
+  trades: document.getElementById('tradesTable'),
+};
 
 async function fetchJSON(url, options = {}) {
-  const res = await fetch(url, options);
-  if (!res.ok) throw new Error(await res.text());
-  return res.json();
+  const response = await fetch(url, options);
+  if (!response.ok) throw new Error(await response.text());
+  return response.json();
 }
 
-function renderFollowing() {
-  followingList.innerHTML = '';
-
-  for (const user of followingUsers) {
-    const row = document.createElement('label');
-    row.className = 'follow-item';
-    row.innerHTML = `
-      <input type="checkbox" value="${user.id}" />
-      <img src="${user.profile_image_url ?? ''}" width="24" height="24" alt="" />
-      <strong>${user.name}</strong>
-      <span>@${user.username}</span>
-    `;
-
-    const checkbox = row.querySelector('input');
-    checkbox.addEventListener('change', () => {
-      selectedUserIds = [...followingList.querySelectorAll('input:checked')].map((el) => el.value);
-    });
-
-    followingList.appendChild(row);
-  }
+function money(value) {
+  return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(value || 0);
 }
 
-function renderBoard(timelines) {
-  board.innerHTML = '';
-  for (const item of timelines) {
-    const user = followingUsers.find((u) => u.id === item.userId);
-    const column = document.createElement('article');
-    column.className = 'column';
-    column.innerHTML = `<h3>${user ? `${user.name} (@${user.username})` : item.userId}</h3>`;
+function percent(value) {
+  return value === null || value === undefined ? '—' : `${(value * 100).toFixed(1)}%`;
+}
 
-    for (const tweet of item.tweets) {
-      const el = document.createElement('div');
-      el.className = 'tweet';
-      el.innerHTML = `${tweet.text}<time>${new Date(tweet.created_at).toLocaleString()}</time>`;
-      column.appendChild(el);
+function parseDelimited(text, delimiter) {
+  const rows = [];
+  let cell = '';
+  let row = [];
+  let quoted = false;
+
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    const next = text[index + 1];
+    if (char === '"' && quoted && next === '"') {
+      cell += '"';
+      index += 1;
+    } else if (char === '"') {
+      quoted = !quoted;
+    } else if (char === delimiter && !quoted) {
+      row.push(cell.trim());
+      cell = '';
+    } else if ((char === '\n' || char === '\r') && !quoted) {
+      if (char === '\r' && next === '\n') index += 1;
+      row.push(cell.trim());
+      if (row.some(Boolean)) rows.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += char;
     }
-
-    if (!item.tweets.length) {
-      const empty = document.createElement('p');
-      empty.textContent = 'No recent tweets.';
-      column.appendChild(empty);
-    }
-
-    board.appendChild(column);
   }
+
+  row.push(cell.trim());
+  if (row.some(Boolean)) rows.push(row);
+  const [headers = [], ...dataRows] = rows;
+  return dataRows.map((values) => Object.fromEntries(headers.map((header, index) => [header, values[index] ?? ''])));
 }
 
-async function loadTweets() {
-  if (!selectedUserIds.length) {
-    alert('Select at least one followed account.');
+async function readRows(file) {
+  const text = await file.text();
+  if (file.name.toLowerCase().endsWith('.json')) {
+    const parsed = JSON.parse(text);
+    return Array.isArray(parsed) ? parsed : parsed.trades || parsed.rows || [];
+  }
+  const delimiter = file.name.toLowerCase().endsWith('.tsv') ? '\t' : ',';
+  return parseDelimited(text, delimiter);
+}
+
+function renderMetricCards(metrics) {
+  const { totals } = metrics;
+  const cards = [
+    ['Total P/L', money(totals.totalPl)],
+    ['Trades', totals.trades],
+    ['Average P/L', money(totals.averagePl)],
+    ['Win rate', percent(totals.winRate)],
+    ['Profit factor', totals.profitFactor === null ? '—' : totals.profitFactor.toFixed(2)],
+    ['Max drawdown', money(totals.maxDrawdown)],
+    ['Best trade', money(totals.bestTrade)],
+    ['Worst trade', money(totals.worstTrade)],
+    ['Winning / losing days', `${totals.winningDays} / ${totals.losingDays}`],
+  ];
+
+  metricCards.innerHTML = cards.map(([label, value]) => `<article class="metric"><span>${label}</span><strong>${value}</strong></article>`).join('');
+}
+
+function renderTable(target, rows, columns, emptyMessage = 'No data yet.') {
+  if (!rows.length) {
+    target.innerHTML = `<p class="empty">${emptyMessage}</p>`;
     return;
   }
-
-  const data = await fetchJSON('/api/tweets', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ userIds: selectedUserIds }),
-  });
-
-  renderBoard(data.timelines);
-  refreshMeta.textContent = `Last refresh: ${new Date(data.fetchedAt).toLocaleString()} (auto refresh every 1 hour)`;
+  target.innerHTML = `
+    <div class="table-wrap"><table><thead><tr>${columns.map((column) => `<th>${column.label}</th>`).join('')}</tr></thead>
+    <tbody>${rows.map((row) => `<tr>${columns.map((column) => `<td>${column.format ? column.format(row[column.key], row) : row[column.key]}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
 }
 
-function scheduleAutoRefresh() {
-  clearInterval(refreshTimer);
-  refreshTimer = setInterval(() => {
-    loadTweets().catch((err) => {
-      refreshMeta.textContent = `Auto refresh failed: ${err.message}`;
-    });
-  }, 60 * 60 * 1000);
+function render(data) {
+  renderMetricCards(data.metrics);
+  const periodColumns = [
+    { key: 'period', label: 'Period' },
+    { key: 'trades', label: 'Trades' },
+    { key: 'pl', label: 'P/L', format: money },
+  ];
+  renderTable(tables.daily, data.metrics.daily, periodColumns);
+  renderTable(tables.weekly, data.metrics.weekly, periodColumns);
+  renderTable(tables.monthly, data.metrics.monthly, periodColumns);
+  renderTable(tables.symbols, data.metrics.bySymbol, [
+    { key: 'symbol', label: 'Symbol' },
+    { key: 'trades', label: 'Trades' },
+    { key: 'pl', label: 'P/L', format: money },
+  ]);
+  renderTable(tables.trades, data.trades.slice().reverse(), [
+    { key: 'tradeDate', label: 'Date' },
+    { key: 'symbol', label: 'Symbol' },
+    { key: 'side', label: 'Side' },
+    { key: 'quantity', label: 'Qty' },
+    { key: 'price', label: 'Price', format: money },
+    { key: 'fees', label: 'Fees', format: money },
+    { key: 'pl', label: 'P/L', format: money },
+  ]);
 }
 
-async function initialize() {
+async function refresh() {
+  render(await fetchJSON('/api/trades'));
+}
+
+uploadForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const [file] = datasheet.files;
+  if (!file) return;
   try {
-    const me = await fetchJSON('/api/me');
-    welcome.textContent = `Connected as @${me.user.username}`;
-
-    const following = await fetchJSON('/api/following');
-    followingUsers = following.users;
-
-    renderFollowing();
-    controls.classList.remove('hidden');
-    logoutBtn.classList.remove('hidden');
-    loginBtn.classList.add('hidden');
-
-    scheduleAutoRefresh();
-  } catch {
-    controls.classList.add('hidden');
-    logoutBtn.classList.add('hidden');
-    loginBtn.classList.remove('hidden');
+    statusEl.textContent = 'Reading datasheet…';
+    const rows = await readRows(file);
+    const data = await fetchJSON('/api/imports', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileName: file.name, rows }),
+    });
+    statusEl.textContent = `Imported ${data.imported} trades from ${file.name}.`;
+    uploadForm.reset();
+    render(data);
+  } catch (error) {
+    statusEl.textContent = `Import failed: ${error.message}`;
   }
-}
-
-loginBtn.addEventListener('click', () => {
-  window.location.href = '/auth/twitter';
 });
 
-logoutBtn.addEventListener('click', async () => {
-  await fetchJSON('/api/logout', { method: 'POST' });
-  window.location.reload();
+resetBtn.addEventListener('click', async () => {
+  const data = await fetchJSON('/api/trades', { method: 'DELETE' });
+  statusEl.textContent = 'Ledger cleared.';
+  render(data);
 });
 
-loadTweetsBtn.addEventListener('click', () => {
-  loadTweets().catch((err) => {
-    refreshMeta.textContent = `Error: ${err.message}`;
-  });
+refresh().catch((error) => {
+  statusEl.textContent = `Could not load saved trades: ${error.message}`;
 });
-
-refreshBtn.addEventListener('click', () => {
-  loadTweets().catch((err) => {
-    refreshMeta.textContent = `Error: ${err.message}`;
-  });
-});
-
-initialize();

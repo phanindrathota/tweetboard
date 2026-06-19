@@ -1,7 +1,7 @@
 {
-  "name": "tweetboard",
+  "name": "trade-metrics-dashboard",
   "version": "1.0.0",
-  "description": "Twitter follow feed board",
+  "description": "Append trade datasheets and calculate P/L metrics",
   "main": "server.js",
   "type": "module",
   "scripts": {
@@ -10,9 +10,6 @@
     "check": "node --check server.js && node --check public/app.js"
   },
   "dependencies": {
-    "cookie-parser": "^1.4.7",
-    "dotenv": "^16.4.5",
-    "express": "^4.21.2",
-    "twitter-api-v2": "^1.20.1"
+    "express": "^4.21.2"
   }
 }

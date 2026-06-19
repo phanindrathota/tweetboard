@@ -3,33 +3,55 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Tweetboard</title>
+    <title>Trade Metrics Dashboard</title>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
-    <header class="topbar">
-      <h1>Tweetboard</h1>
-      <div class="auth-actions">
-        <button id="loginBtn">Connect Twitter</button>
-        <button id="logoutBtn" class="hidden">Logout</button>
-      </div>
-    </header>
-
-    <main>
-      <section id="controls" class="card hidden">
-        <h2>Select followed accounts</h2>
-        <p id="welcome"></p>
-        <div id="followingList" class="following-list"></div>
-        <div class="control-row">
-          <button id="loadTweetsBtn">Load selected tweets</button>
-          <button id="refreshBtn">Refresh now</button>
-          <span id="refreshMeta"></span>
+    <main class="shell">
+      <section class="hero">
+        <div>
+          <p class="eyebrow">Trading report extractor</p>
+          <h1>Append trade datasheets and calculate P/L metrics.</h1>
+          <p>Upload CSV, TSV, or JSON exports from your broker. Every import is appended to the existing trade ledger and recalculates daily, weekly, monthly, and day-level performance.</p>
         </div>
+        <form id="uploadForm" class="upload-card">
+          <label for="datasheet">Upload datasheet</label>
+          <input id="datasheet" type="file" accept=".csv,.tsv,.txt,.json" required />
+          <button type="submit">Append and calculate</button>
+          <button id="resetBtn" type="button" class="secondary">Clear ledger</button>
+          <p id="status" role="status"></p>
+        </form>
       </section>
 
-      <section id="board" class="board"></section>
-    </main>
+      <section class="cards" id="metricCards"></section>
 
-    <script type="module" src="/app.js"></script>
+      <section class="grid two">
+        <article class="panel">
+          <h2>Daily P/L</h2>
+          <div id="dailyTable"></div>
+        </article>
+        <article class="panel">
+          <h2>Weekly P/L</h2>
+          <div id="weeklyTable"></div>
+        </article>
+      </section>
+
+      <section class="grid two">
+        <article class="panel">
+          <h2>Monthly P/L</h2>
+          <div id="monthlyTable"></div>
+        </article>
+        <article class="panel">
+          <h2>Symbol performance</h2>
+          <div id="symbolTable"></div>
+        </article>
+      </section>
+
+      <section class="panel">
+        <h2>Trades ledger</h2>
+        <div id="tradesTable"></div>
+      </section>
+    </main>
+    <script src="/app.js" type="module"></script>
   </body>
 </html>
