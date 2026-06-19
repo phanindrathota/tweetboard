@@ -159,6 +159,10 @@ function calculateMetrics(trades) {
   };
 }
 
+app.get('/api/health', (req, res) => {
+  return res.json({ ok: true, app: 'trade-metrics-dashboard' });
+});
+
 app.get('/api/trades', async (req, res) => {
   const store = await readStore();
   return res.json({ trades: store.trades, imports: store.imports, metrics: calculateMetrics(store.trades) });
@@ -183,6 +187,16 @@ app.delete('/api/trades', async (req, res) => {
   return res.json({ ok: true, trades: [], imports: [], metrics: calculateMetrics([]) });
 });
 
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`Trade Metrics Dashboard is running at http://localhost:${PORT}`);
+});
+
+server.on('error', (error) => {
+  if (error.code === 'EADDRINUSE') {
+    console.error(`Port ${PORT} is already in use. Start with a different port, for example: PORT=3001 npm start`);
+    process.exit(1);
+  }
+
+  console.error(error);
+  process.exit(1);
 });

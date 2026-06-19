@@ -21,7 +21,19 @@ npm install
 npm start
 ```
 
-Open `http://localhost:3000`.
+Open `http://localhost:3000`. If port 3000 is already being used, run the app on another port:
+
+```bash
+PORT=3001 npm start
+```
+
+To verify the portal is runnable without opening a browser, use the smoke test:
+
+```bash
+npm test
+```
+
+You can use `samples/sample-trades.csv` as a known-good upload file after the portal opens.
 
 ## Supported report columns
 
